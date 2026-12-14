@@ -332,3 +332,25 @@ def test_windows_lock_timeout_is_a_tracker_error(tmp_path):
     ):
         pass
     assert fake.LK_UNLCK not in fake.calls
+
+
+def test_handoff_notes_about_a_submission_do_not_lock_the_row(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    for i, note in enumerate(["Loom video submission required", "Portfolio must be submitted by the user"]):
+        row = tracker.add(f"Co{i}", "Staff", stage="pending", note=note)
+        tracker.add(f"Other{i}", "Engineer", stage="found")  # a later write must not mark it
+        assert tracker.get(row["id"])["submission_started"] == ""
+        assert tracker.claim(row["id"])["submission_started"]
+
+
+def test_release_clears_an_unknown_mark_once_nothing_was_sent(tmp_path):
+    path = tmp_path / "tracker.csv"
+    path.write_text(
+        HEADER + "a,Demo,Engineer,,,pending,,,,2025-01-02: Submission awaiting confirmation,2025-01-02,\n"
+    )
+    tracker = Tracker(path)
+    row = tracker.release("a", "User checked Sent and the portal: nothing was sent")
+    assert row["submission_started"] == "" and row["stage"] == "pending"
+    tracker.add("Other", "Engineer", stage="found")  # the release note keeps it from being re-marked
+    assert tracker.get("a")["submission_started"] == ""
+    assert tracker.claim("a")["submission_started"]

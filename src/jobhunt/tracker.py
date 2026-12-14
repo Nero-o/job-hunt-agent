@@ -96,9 +96,10 @@ IDENTIFYING_PARAMS = {
     "id",
 }
 LEGACY_ATTEMPT = "unknown"
-# Phrases earlier versions wrote when a submission was under way. Matched only against the
-# latest note of a pending row, so recruiter notes or "not applied yet" don't count.
-ATTEMPT_NOTE = re.compile(r"awaiting confirmation|\bsubmitted\b|\bsubmission\b", re.IGNORECASE)
+# The note earlier workflows required before clicking submit ("submission awaiting
+# confirmation"). Matched only against the latest note of a pending row, so handoff notes
+# such as "Loom video submission required" don't count.
+ATTEMPT_NOTE = re.compile(r"\bawaiting confirmation\b", re.IGNORECASE)
 RELEASE_NOTE = "Reservation released, nothing sent"
 RELEASE_STAGES = {"found", "pending", "skipped", "withdrawn"}
 
@@ -413,7 +414,7 @@ class Tracker:
             )
 
     def release(self, row_id: str, reason: str, stage: str | None = None) -> dict:
-        """Undo a claim after the user confirmed nothing was sent.
+        """Undo a claim, or clear an ``unknown`` attempt mark, after the user confirmed nothing was sent.
 
         Works at any stage short of a recorded application, so a claimed row that was later
         skipped or moved back to found does not block its posting for good.
@@ -424,7 +425,7 @@ class Tracker:
                 raise TrackerError(f"A released row goes back to {', '.join(sorted(RELEASE_STAGES))}.")
         with self._edit() as rows:
             row = self._row(rows, row_id)
-            if row["applied_on"] or not recorded_attempt(row):
+            if row["applied_on"] or not (recorded_attempt(row) or unreconciled_attempt(row)):
                 raise SubmissionBlocked(f"{row_id}: no open reservation to release.")
             row["submission_started"] = ""
             return self._update(row, stage, f"{RELEASE_NOTE}: {reason}", None, {})
