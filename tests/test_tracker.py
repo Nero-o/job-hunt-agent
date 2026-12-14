@@ -71,3 +71,14 @@ def test_status_groups_and_flags_stale(tmp_path):
     assert "## Applied, waiting (2)" in text
     assert "1 without news for 21+ days" in text
     assert "Gone (rejected" in text
+
+
+def test_greenhouse_embedded_roles_survive_deduplication(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    url = "https://example.com/careers?gh_jid="
+    first = tracker.add("Demo", "Frontend", url + "100&utm_source=news")
+    second = tracker.add("Demo", "Backend", url + "101", force=True)
+    assert tracker.find(url + "100&gh_src=ref&source=referral") == [first]
+    assert tracker.find(url + "101") == [second]
+    with pytest.raises(DuplicateError):
+        tracker.add("Demo", "Frontend", url + "100", force=True)

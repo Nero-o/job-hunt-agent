@@ -178,8 +178,11 @@ def cmd_cv_build(args) -> int:
 
 def cmd_cv_new(args) -> int:
     ws = workspace(args)
-    path = cv.new_target(ws, args.slug, args.base, args.company or "", args.role or "", args.url or "")
-    print(ok(f"Created {path}. Edit headline/summary, then: jobhunt cv build {args.slug}"))
+    path = cv.new_target(
+        ws, args.slug, args.base, args.company or "", args.role or "", args.url or "", reuse=args.reuse
+    )
+    label = "Target:" if args.reuse else "Created"
+    print(ok(f"{label} {path}. Edit headline/summary, then: jobhunt cv build {args.slug}"))
     return EXIT_OK
 
 
@@ -283,6 +286,21 @@ def cmd_track_set(args) -> int:
     return EXIT_OK
 
 
+def cmd_track_claim(args) -> int:
+    row = tracker.Tracker(workspace(args).tracker_path).claim(args.id)
+    print(ok(f"Reserved one submission attempt for {row['id']}."))
+    return EXIT_OK
+
+
+def cmd_track_confirm(args) -> int:
+    ws = workspace(args)
+    store = tracker.Tracker(ws.tracker_path)
+    row = store.confirm(args.id, args.note, args.date, legacy_attempt=args.legacy_attempt)
+    print(ok(f"{row['id']}: {row['stage']}"))
+    store.write_status(ws.status_path)
+    return EXIT_OK
+
+
 def cmd_track_find(args) -> int:
     ws = workspace(args)
     rows = tracker.Tracker(ws.tracker_path).find(args.query)
@@ -313,13 +331,11 @@ def cmd_track_list(args) -> int:
 
 def cmd_status(args) -> int:
     ws = workspace(args)
-    rows = tracker.Tracker(ws.tracker_path).load()
-    text = tracker.render_status(rows, stale_days=args.stale_days)
-    ws.status_path.write_text(text, encoding="utf-8")
+    text, count = tracker.Tracker(ws.tracker_path).write_status(ws.status_path, args.stale_days)
     if args.print:
         print(text)
     else:
-        print(ok(f"Wrote {ws.status_path} ({len(rows)} entries)"))
+        print(ok(f"Wrote {ws.status_path} ({count} entries)"))
     return EXIT_OK
 
 
@@ -368,6 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--company")
     q.add_argument("--role")
     q.add_argument("--url")
+    q.add_argument("--reuse", action="store_true", help="keep an existing target for the same posting URL")
     q.set_defaults(func=cmd_cv_new)
     q = cv_sub.add_parser("list", help="list targets and whether their PDF exists")
     q.set_defaults(func=cmd_cv_list)
@@ -408,6 +425,19 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--date", help="YYYY-MM-DD (default: today)")
     q.add_argument("--force", action="store_true", help="allow another role at the same company")
     q.set_defaults(func=cmd_track_add)
+    q = t_sub.add_parser("claim", help="reserve one authorized submission attempt")
+    q.add_argument("id")
+    q.set_defaults(func=cmd_track_claim)
+    q = t_sub.add_parser("confirm", help="record a verified pending submission and refresh status")
+    q.add_argument("id")
+    q.add_argument("--note", default="Application received")
+    q.add_argument("--date", help="confirmation date (YYYY-MM-DD)")
+    q.add_argument(
+        "--legacy-attempt",
+        action="store_true",
+        help="confirm a verified attempt recorded only in older notes",
+    )
+    q.set_defaults(func=cmd_track_confirm)
     q = t_sub.add_parser("set", help="update stage, add a dated note, or fix fields")
     q.add_argument("id")
     q.add_argument("--stage", choices=tracker.STAGES)
@@ -438,6 +468,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
+    except tracker.SubmissionBlocked as exc:
+        print(bad(str(exc)), file=sys.stderr)
+        return EXIT_BLOCKED
     except (ConfigError, tracker.TrackerError, salary.SalaryError, fetch.FetchError, PdfError) as exc:
         print(bad(f"error: {exc}"), file=sys.stderr)
         return EXIT_ERROR

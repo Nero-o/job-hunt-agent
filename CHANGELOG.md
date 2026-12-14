@@ -10,6 +10,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- Concurrent sessions reserve a single attempt per posting. Matching receipts update a pending submission and refresh the dashboard.
+- Tracker URL matching distinguishes embedded Greenhouse requisitions, and CV preparation can resume a reviewed target for the same posting.
 - Application workflows now update the shortlisted tracker row and check authorization before sending data to a portal.
 - Outreach approval covers the full message and its attachments, including revisions.
 

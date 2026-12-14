@@ -64,3 +64,19 @@ def test_pdf_is_one_page(ws):
     assert result.pdf.exists()
     assert result.pages == 1
     assert result.ok
+
+
+def test_resume_preserves_reviewed_target_and_rejects_another_role(ws):
+    url = "https://example.com/careers?gh_jid=100"
+    target = new_target(ws, "demo", "fullstack", company='Demo "Consulting"', url=url, reuse=True)
+    assert ws.target("demo")["company"] == 'Demo "Consulting"'
+    with target.open("a") as f:
+        f.write('headline = "Reviewed headline"\n')
+    reviewed = target.read_bytes()
+    assert new_target(ws, "demo", "fullstack", url=url + "&utm_source=ref", reuse=True) == target
+    for different in ["", "https://example.com/careers?gh_jid=101"]:
+        with pytest.raises(ConfigError):
+            new_target(ws, "demo", "fullstack", url=different, reuse=True)
+    with pytest.raises(ConfigError):
+        new_target(ws, "demo", "fullstack", url=url)
+    assert target.read_bytes() == reviewed

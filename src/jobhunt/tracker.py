@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import csv
+import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 FIELDS = [
     "id",
@@ -19,6 +21,7 @@ FIELDS = [
     "cv",
     "notes",
     "updated",
+    "submission_started",
 ]
 STAGES = ["found", "pending", "applied", "interviewing", "offer", "rejected", "skipped", "withdrawn"]
 ACTIVE = {"found", "pending", "applied", "interviewing", "offer"}
@@ -26,6 +29,10 @@ COMPANY_SUFFIXES = r"\b(inc|llc|ltd|ltda|gmbh|s\.?a|corp|co|labs?|technologies|t
 
 
 class TrackerError(Exception):
+    pass
+
+
+class SubmissionBlocked(TrackerError):
     pass
 
 
@@ -54,7 +61,13 @@ def url_key(url: str) -> str:
         return ""
     parsed = urlparse(url if "://" in url else f"https://{url}")
     path = re.sub(r"/(apply|application|applications/new)/?$", "", parsed.path.rstrip("/"))
-    return f"{parsed.netloc.lower().removeprefix('www.')}{path.lower()}"
+    key = f"{parsed.netloc.lower().removeprefix('www.')}{path.lower()}"
+    identifying = [
+        (name, value)
+        for name, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if name.lower() in {"gh_jid", "job_id", "jobid", "requisitionid", "requisition_id", "job", "id"}
+    ]
+    return f"{key}?{urlencode(sorted(identifying))}" if identifying else key
 
 
 @dataclass
@@ -67,6 +80,37 @@ class Tracker:
         with self.path.open(newline="", encoding="utf-8") as fh:
             rows = list(csv.DictReader(fh))
         return [{f: row.get(f, "") or "" for f in FIELDS} for row in rows]
+
+    @contextmanager
+    def _lock(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_suffix(".lock").open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    @contextmanager
+    def _edit(self):
+        with self._lock():
+            rows = self.load()
+            yield rows
+            self.save(rows)
+
+    def write_status(self, path: Path, stale_days: int = 21) -> tuple[str, int]:
+        with self._lock():
+            rows = self.load()
+            text = render_status(rows, stale_days)
+            tmp = path.with_suffix(".md.tmp")
+            tmp.write_text(text, encoding="utf-8")
+            tmp.replace(path)
+            return text, len(rows)
 
     def save(self, rows: list[dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,10 +137,7 @@ class Tracker:
         return [row for row in rows if matches(row)]
 
     def get(self, row_id: str) -> dict:
-        for row in self.load():
-            if row["id"] == row_id:
-                return row
-        raise TrackerError(f"No entry with id {row_id!r}. Try `jobhunt track find <company>`.")
+        return self._row(self.load(), row_id)
 
     def add(
         self,
@@ -113,44 +154,46 @@ class Tracker:
         on: str | None = None,
     ) -> dict:
         check_stage(stage)
-        rows = self.load()
-        when = on or today()
-        if url:
-            same_url = [r for r in rows if url_key(r["url"]) == url_key(url)]
-            if same_url:
-                raise DuplicateError(
-                    f"Already tracked: {same_url[0]['id']} ({same_url[0]['stage']}).", same_url[0]
-                )
-        if one_per_company and not force:
-            ck = company_key(company)
-            same_co = [r for r in rows if company_key(r["company"]) == ck and r["stage"] not in {"skipped"}]
-            if same_co:
-                r = same_co[0]
-                raise DuplicateError(
-                    f"{company} already has {r['id']} ({r['stage']}). One role per company; pass --force to override.",
-                    r,
-                )
-        base = slugify(f"{company}-{role}")
-        ids = {r["id"] for r in rows}
-        row_id, n = base, 2
-        while row_id in ids:
-            row_id, n = f"{base}-{n}", n + 1
-        row = {
-            "id": row_id,
-            "company": company,
-            "role": role,
-            "url": url,
-            "portal": portal,
-            "stage": stage,
-            "applied_on": when if stage in {"applied", "interviewing", "offer"} else "",
-            "salary_ask": salary_ask,
-            "cv": cv,
-            "notes": f"{when}: {note}" if note else "",
-            "updated": when,
-        }
-        rows.append(row)
-        self.save(rows)
-        return row
+        with self._edit() as rows:
+            when = on or today()
+            if url:
+                same_url = [r for r in rows if url_key(r["url"]) == url_key(url)]
+                if same_url:
+                    raise DuplicateError(
+                        f"Already tracked: {same_url[0]['id']} ({same_url[0]['stage']}).", same_url[0]
+                    )
+            if one_per_company and not force:
+                ck = company_key(company)
+                same_co = [
+                    r for r in rows if company_key(r["company"]) == ck and r["stage"] not in {"skipped"}
+                ]
+                if same_co:
+                    r = same_co[0]
+                    raise DuplicateError(
+                        f"{company} already has {r['id']} ({r['stage']}). One role per company; pass --force to override.",
+                        r,
+                    )
+            base = slugify(f"{company}-{role}")
+            ids = {r["id"] for r in rows}
+            row_id, n = base, 2
+            while row_id in ids:
+                row_id, n = f"{base}-{n}", n + 1
+            row = {
+                "id": row_id,
+                "company": company,
+                "role": role,
+                "url": url,
+                "portal": portal,
+                "stage": stage,
+                "applied_on": when if stage in {"applied", "interviewing", "offer"} else "",
+                "salary_ask": salary_ask,
+                "cv": cv,
+                "notes": f"{when}: {note}" if note else "",
+                "updated": when,
+                "submission_started": "",
+            }
+            rows.append(row)
+            return row
 
     def update(
         self,
@@ -160,25 +203,62 @@ class Tracker:
         on: str | None = None,
         **fields: str,
     ) -> dict:
-        rows = self.load()
-        when = on or today()
+        with self._edit() as rows:
+            row = self._row(rows, row_id)
+            return self._update(row, stage, note, on, fields)
+
+    @staticmethod
+    def _row(rows: list[dict], row_id: str) -> dict:
         for row in rows:
-            if row["id"] != row_id:
-                continue
-            if stage:
-                check_stage(stage)
-                if stage in {"applied", "interviewing", "offer"} and not row["applied_on"]:
-                    row["applied_on"] = when
-                row["stage"] = stage
-            for key, value in fields.items():
-                if value is not None and key in FIELDS and key not in {"id", "notes", "updated"}:
-                    row[key] = value
-            if note:
-                row["notes"] = f"{row['notes']} | {when}: {note}" if row["notes"] else f"{when}: {note}"
-            row["updated"] = when
-            self.save(rows)
-            return row
+            if row["id"] == row_id:
+                return row
         raise TrackerError(f"No entry with id {row_id!r}.")
+
+    @staticmethod
+    def _update(row: dict, stage: str | None, note: str | None, on: str | None, fields: dict) -> dict:
+        when = on or today()
+        if stage:
+            check_stage(stage)
+            if stage in {"applied", "interviewing", "offer"} and not row["applied_on"]:
+                row["applied_on"] = when
+            row["stage"] = stage
+        for key, value in fields.items():
+            if (
+                value is not None
+                and key in FIELDS
+                and key not in {"id", "notes", "updated", "submission_started"}
+            ):
+                row[key] = value
+        if note:
+            row["notes"] = f"{row['notes']} | {when}: {note}" if row["notes"] else f"{when}: {note}"
+        row["updated"] = when
+        return row
+
+    def claim(self, row_id: str) -> dict:
+        with self._edit() as rows:
+            row = self._row(rows, row_id)
+            if row["stage"] not in {"found", "pending"} or row["applied_on"] or row["submission_started"]:
+                raise SubmissionBlocked(
+                    f"{row_id}: already attempted or ineligible. Check the tracker before sending."
+                )
+            row["submission_started"] = today()
+            return self._update(
+                row, "pending", "Submission awaiting confirmation", row["submission_started"], {}
+            )
+
+    def confirm(self, row_id: str, note: str, on: str | None = None, *, legacy_attempt: bool = False) -> dict:
+        with self._edit() as rows:
+            row = self._row(rows, row_id)
+            if row["stage"] == "found":
+                raise SubmissionBlocked(f"{row_id}: shortlisted with no pending submission to confirm.")
+            if row["stage"] == "pending" and not row["applied_on"]:
+                if not row["submission_started"] and not legacy_attempt:
+                    raise SubmissionBlocked(
+                        f"{row_id}: no recorded submission attempt. Check the posting and its history."
+                    )
+                self._update(row, "applied", note, on, {})
+                row["applied_on"] = row["submission_started"] or row["applied_on"]
+            return row
 
 
 def check_stage(stage: str) -> None:

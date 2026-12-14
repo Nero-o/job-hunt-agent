@@ -1,4 +1,7 @@
 import json
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -81,3 +84,46 @@ def test_cv_html_only(home):
 def test_doctor_flags_example_persona(home, capsys):
     main(["doctor"])
     assert "example persona" in capsys.readouterr().out
+
+
+def test_concurrent_processes_can_claim_a_posting_only_once(home):
+    assert main(["track", "add", "--company", "Demo", "--role", "Engineer", "--stage", "found"]) == EXIT_OK
+    cmd = [sys.executable, "-m", "jobhunt", "track", "claim", "demo-engineer"]
+    workers = [subprocess.Popen(cmd, cwd=Path(__file__).resolve().parents[1] / "src") for _ in range(4)]
+    for worker in workers:
+        worker.communicate(timeout=15)
+    assert sorted(worker.returncode for worker in workers) == [
+        EXIT_OK,
+        EXIT_BLOCKED,
+        EXIT_BLOCKED,
+        EXIT_BLOCKED,
+    ]
+    assert (
+        main(["track", "set", "demo-engineer", "--stage", "pending", "--note", "Checking receipt"]) == EXIT_OK
+    )
+    assert main(["track", "claim", "demo-engineer"]) == EXIT_BLOCKED
+
+
+def test_confirm_updates_only_a_pending_attempt_and_refreshes_dashboard(home):
+    assert main(["track", "add", "--company", "Demo", "--role", "Engineer", "--stage", "found"]) == EXIT_OK
+    confirm = ["track", "confirm", "demo-engineer", "--note", "Receipt for this role"]
+    assert main(confirm) == EXIT_BLOCKED
+    assert main(["track", "set", "demo-engineer", "--stage", "pending", "--note", "CV prepared"]) == EXIT_OK
+    assert main(confirm) == EXIT_BLOCKED
+    assert main(["track", "claim", "demo-engineer"]) == EXIT_OK
+    assert main(confirm) == EXIT_OK
+    assert "Applied, waiting (1)" in (home / "STATUS.md").read_text()
+    first = (home / "tracker.csv").read_bytes()
+    assert main(confirm) == EXIT_OK
+    assert (home / "tracker.csv").read_bytes() == first
+    assert main(["track", "set", "demo-engineer", "--stage", "interviewing"]) == EXIT_OK
+    assert main(confirm) == EXIT_OK
+    assert "Interviewing (1)" in (home / "STATUS.md").read_text()
+    assert main(["track", "claim", "demo-engineer"]) == EXIT_BLOCKED
+
+
+def test_receipt_for_preexisting_pending_attempt(home):
+    path = home / "tracker.csv"
+    path.write_text("id,company,role,stage,notes\nold,Demo,Engineer,pending,Sent awaiting confirmation\n")
+    assert main(["track", "confirm", "old", "--legacy-attempt", "--date", "2025-01-03"]) == EXIT_OK
+    assert "Applied, waiting (1)" in (home / "STATUS.md").read_text()
