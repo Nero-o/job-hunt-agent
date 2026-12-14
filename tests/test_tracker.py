@@ -189,3 +189,45 @@ def test_conditional_update_refuses_a_stage_changed_by_another_session(tmp_path)
     assert tracker.get("demo-engineer")["stage"] == "applied"
     row = tracker.update("demo-engineer", stage="pending", note="Take-home test", if_stage=["applied"])
     assert row["stage"] == "pending"
+
+
+def test_skipping_a_row_does_not_hide_its_possible_submission(tmp_path):
+    path = tmp_path / "tracker.csv"
+    url = "https://boards.greenhouse.io/demo/jobs/123"
+    path.write_text(
+        HEADER
+        + f"a,Demo,Engineer,{url},,pending,,,,2025-01-02: Submission awaiting confirmation,2025-01-02,\n"
+        + f"b,Demo,Engineer 2,{url}?gh_jid=123,,found,,,,,2025-01-02,\n"
+    )
+    tracker = Tracker(path)
+    for row_id in ("a", "b"):
+        with pytest.raises(SubmissionBlocked):
+            tracker.claim(row_id)
+    tracker.update("a", stage="skipped", note="Duplicate of b")
+    with pytest.raises(SubmissionBlocked, match="may record a submission"):
+        tracker.claim("b")
+    assert tracker.claim("b", reconciled=True)["submission_started"]
+
+
+def test_moving_a_row_back_to_found_keeps_its_attempt_history(tmp_path):
+    path = tmp_path / "tracker.csv"
+    path.write_text(
+        HEADER + "a,Demo,Engineer,,,pending,,,,2025-01-02: Submission awaiting confirmation,2025-01-02,\n"
+    )
+    tracker = Tracker(path)
+    tracker.update("a", stage="found", note="Re-shortlisted")
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("a")
+
+
+def test_reconciled_does_not_override_a_dated_attempt_on_a_skipped_duplicate(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    tracker.add("Demo", "Engineer", "https://jobs.lever.co/demo/1", stage="found")
+    tracker.claim("demo-engineer")
+    tracker.update("demo-engineer", stage="skipped", note="Wrong row")
+    path = tracker.path
+    path.write_text(
+        path.read_text() + "dup,Demo,Engineer,https://jobs.lever.co/demo/1/apply,,found,,,,,2025-01-02,\n"
+    )
+    with pytest.raises(SubmissionBlocked, match="also tracked"):
+        tracker.claim("dup", reconciled=True)

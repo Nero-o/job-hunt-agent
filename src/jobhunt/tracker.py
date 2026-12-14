@@ -124,19 +124,20 @@ def url_key(url: str) -> str:
 
 
 def unreconciled_attempt(row: dict) -> bool:
-    """A pending row whose history may hide a submission made before attempts were tracked.
+    """A row whose history may hide a submission made before attempts were tracked.
 
     Trackers rewritten by an intermediate version carry the column but leave it empty, so a
-    documented attempt in the notes counts as well.
+    documented attempt in the notes counts as well. The stage is ignored on purpose: moving
+    the row to `skipped` or back to `found` does not undo a send.
     """
     if row["submission_started"] == LEGACY_ATTEMPT:
         return True
-    return (
-        row["stage"] == "pending"
-        and not row["submission_started"]
-        and not row["applied_on"]
-        and bool(ATTEMPT_NOTE.search(row["notes"]))
-    )
+    return not row["submission_started"] and not row["applied_on"] and bool(ATTEMPT_NOTE.search(row["notes"]))
+
+
+def recorded_attempt(row: dict) -> bool:
+    """A submission the tracker recorded with a date: never reserve the posting again."""
+    return bool(row["applied_on"]) or row["submission_started"] not in {"", LEGACY_ATTEMPT}
 
 
 @dataclass
@@ -320,33 +321,24 @@ class Tracker:
     def claim(self, row_id: str, *, reconciled: bool = False) -> dict:
         with self._edit() as rows:
             row = self._row(rows, row_id)
-            if unreconciled_attempt(row) and not reconciled:
-                raise SubmissionBlocked(
-                    f"{row_id}: pending with a possible submission from before attempts were tracked. "
-                    "Check the notes, Sent folder and portal; confirm it with "
-                    "`track confirm --legacy-attempt`, or claim with `--reconciled` only if nothing was sent."
-                )
-            if (
-                row["stage"] not in {"found", "pending"}
-                or row["applied_on"]
-                or (row["submission_started"] and row["submission_started"] != LEGACY_ATTEMPT)
-            ):
+            if row["stage"] not in {"found", "pending"} or recorded_attempt(row):
                 raise SubmissionBlocked(
                     f"{row_id}: already attempted or ineligible. Check the tracker before sending."
                 )
             key = url_key(row["url"])
-            twins = [
-                r["id"]
-                for r in rows
-                if key
-                and r is not row
-                and url_key(r["url"]) == key
-                and not (r["stage"] == "skipped" and not r["applied_on"] and not r["submission_started"])
-            ]
-            if twins:
+            same_posting = [r for r in rows if key and r is not row and url_key(r["url"]) == key]
+            active = [r["id"] for r in same_posting if r["stage"] != "skipped" or recorded_attempt(r)]
+            if active:
                 raise SubmissionBlocked(
-                    f"{row_id}: the same posting is also tracked as {', '.join(twins)}. Check which row "
+                    f"{row_id}: the same posting is also tracked as {', '.join(active)}. Check which row "
                     "holds its history, mark the other `skipped` with a note, then claim again."
+                )
+            unclear = [r["id"] for r in [row, *same_posting] if unreconciled_attempt(r)]
+            if unclear and not reconciled:
+                raise SubmissionBlocked(
+                    f"{row_id}: {', '.join(unclear)} may record a submission made before attempts were "
+                    "tracked. Check the notes, Sent folder and portal; confirm a verified receipt with "
+                    "`track confirm --legacy-attempt`, or claim with `--reconciled` only if nothing was sent."
                 )
             row["submission_started"] = today()
             return self._update(
