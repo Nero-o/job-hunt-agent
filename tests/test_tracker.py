@@ -297,3 +297,38 @@ def test_release_frees_a_claimed_row_that_left_pending(tmp_path):
     assert row["stage"] == "skipped" and not row["submission_started"]
     tracker.update("acme-engineer", stage="found", note="Rule waived by the user")
     assert tracker.claim("acme-engineer")["submission_started"]
+
+
+class FakeMsvcrt:
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, busy: int):
+        self.busy, self.calls = busy, []
+
+    def locking(self, fd, mode, size):
+        self.calls.append(mode)
+        if mode == self.LK_NBLCK and self.busy:
+            self.busy -= 1
+            raise OSError(36, "Resource deadlock avoided")
+
+
+def test_windows_lock_waits_then_unlocks(tmp_path):
+    from jobhunt.tracker import _windows_lock
+
+    fake = FakeMsvcrt(busy=3)
+    with (tmp_path / "t.lock").open("a+b") as fh, _windows_lock(fake, fh, sleep=lambda _: None):
+        assert fake.calls == [fake.LK_NBLCK] * 4
+    assert fake.calls[-1] == fake.LK_UNLCK
+
+
+def test_windows_lock_timeout_is_a_tracker_error(tmp_path):
+    from jobhunt.tracker import _windows_lock
+
+    fake = FakeMsvcrt(busy=10**9)
+    with (
+        (tmp_path / "t.lock").open("a+b") as fh,
+        pytest.raises(TrackerError, match="held the tracker"),
+        _windows_lock(fake, fh, timeout=0, sleep=lambda _: None),
+    ):
+        pass
+    assert fake.LK_UNLCK not in fake.calls

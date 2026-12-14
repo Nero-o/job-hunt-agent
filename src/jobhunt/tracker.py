@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import os
 import re
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -175,6 +176,35 @@ def recorded_attempt(row: dict) -> bool:
     return bool(row["applied_on"]) or row["submission_started"] not in {"", LEGACY_ATTEMPT}
 
 
+LOCK_TIMEOUT = 120.0
+
+
+@contextmanager
+def _windows_lock(msvcrt, lock, timeout: float = LOCK_TIMEOUT, sleep=time.sleep):
+    """Wait for the tracker lock on Windows.
+
+    ``msvcrt.LK_LOCK`` gives up with OSError after about ten seconds, so poll the non-blocking
+    form instead, report a timeout as a TrackerError and always unlock the region.
+    """
+    lock.seek(0)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise TrackerError(
+                    f"Another jobhunt session has held the tracker for over {timeout:.0f}s. Try again."
+                ) from None
+            sleep(0.1)
+    try:
+        yield
+    finally:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @dataclass
 class Tracker:
     path: Path
@@ -200,13 +230,16 @@ class Tracker:
             if os.name == "nt":
                 import msvcrt
 
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                with _windows_lock(msvcrt, lock):
+                    yield
             else:
                 import fcntl
 
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            yield
+                try:
+                    yield
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
 
     @contextmanager
     def _edit(self):
