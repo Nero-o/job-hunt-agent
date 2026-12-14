@@ -281,13 +281,14 @@ def cmd_track_set(args) -> int:
         portal=args.portal,
         salary_ask=args.ask,
         cv=args.cv,
+        if_stage=args.if_stage,
     )
     print(ok(f"Updated {row['id']}: {row['stage']}"))
     return EXIT_OK
 
 
 def cmd_track_claim(args) -> int:
-    row = tracker.Tracker(workspace(args).tracker_path).claim(args.id)
+    row = tracker.Tracker(workspace(args).tracker_path).claim(args.id, reconciled=args.reconciled)
     print(ok(f"Reserved one submission attempt for {row['id']}."))
     return EXIT_OK
 
@@ -427,6 +428,11 @@ def build_parser() -> argparse.ArgumentParser:
     q.set_defaults(func=cmd_track_add)
     q = t_sub.add_parser("claim", help="reserve one authorized submission attempt")
     q.add_argument("id")
+    q.add_argument(
+        "--reconciled",
+        action="store_true",
+        help="claim a pending row from an older tracker after verifying nothing was sent",
+    )
     q.set_defaults(func=cmd_track_claim)
     q = t_sub.add_parser("confirm", help="record a verified pending submission and refresh status")
     q.add_argument("id")
@@ -447,6 +453,13 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--ask")
     q.add_argument("--cv")
     q.add_argument("--date")
+    q.add_argument(
+        "--if-stage",
+        action="append",
+        choices=tracker.STAGES,
+        metavar="STAGE",
+        help="only update if the row is still at this stage (repeatable); exit 4 otherwise",
+    )
     q.set_defaults(func=cmd_track_set)
     q = t_sub.add_parser("find", help="search by company, role, id or URL (run before every application)")
     q.add_argument("query")

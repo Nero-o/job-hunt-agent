@@ -80,3 +80,17 @@ def test_resume_preserves_reviewed_target_and_rejects_another_role(ws):
     with pytest.raises(ConfigError):
         new_target(ws, "demo", "fullstack", url=url)
     assert target.read_bytes() == reviewed
+
+
+def test_reuse_rejects_another_opening_or_role(ws):
+    url = "https://example.com/careers?opening=100"
+    new_target(ws, "demo", "fullstack", company="Demo", role="Frontend", url=url)
+    assert new_target(ws, "demo", "fullstack", company="Demo Inc", role="frontend", url=url, reuse=True)
+    with pytest.raises(ConfigError):
+        new_target(
+            ws, "demo", "fullstack", role="Backend", url="https://example.com/careers?opening=101", reuse=True
+        )
+    with pytest.raises(ConfigError):
+        new_target(ws, "demo", "fullstack", company="Demo", role="Backend", url=url, reuse=True)
+    with pytest.raises(ConfigError):
+        new_target(ws, "demo", "fullstack", company="Globex", url=url, reuse=True)

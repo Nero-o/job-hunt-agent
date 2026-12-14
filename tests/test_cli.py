@@ -127,3 +127,31 @@ def test_receipt_for_preexisting_pending_attempt(home):
     path.write_text("id,company,role,stage,notes\nold,Demo,Engineer,pending,Sent awaiting confirmation\n")
     assert main(["track", "confirm", "old", "--legacy-attempt", "--date", "2025-01-03"]) == EXIT_OK
     assert "Applied, waiting (1)" in (home / "STATUS.md").read_text()
+
+
+def test_track_set_if_stage_blocks_a_stale_session(home):
+    assert main(["track", "add", "--company", "Demo", "--role", "Engineer", "--stage", "found"]) == EXIT_OK
+    assert main(["track", "claim", "demo-engineer"]) == EXIT_OK
+    assert main(["track", "confirm", "demo-engineer"]) == EXIT_OK
+    stale = [
+        "track",
+        "set",
+        "demo-engineer",
+        "--stage",
+        "pending",
+        "--note",
+        "CV prepared",
+        "--if-stage",
+        "found",
+    ]
+    assert main(stale) == EXIT_BLOCKED
+    assert main(["status"]) == EXIT_OK
+    assert "Applied, waiting (1)" in (home / "STATUS.md").read_text()
+
+
+def test_claim_blocks_legacy_pending_attempt(home):
+    path = home / "tracker.csv"
+    path.write_text(
+        "id,company,role,stage,notes\nold,Demo,Engineer,pending,Submission awaiting confirmation\n"
+    )
+    assert main(["track", "claim", "old"]) == EXIT_BLOCKED

@@ -56,18 +56,70 @@ def company_key(name: str) -> str:
     return key or raw
 
 
-def url_key(url: str) -> str:
+IDENTIFYING_PARAMS = {"gh_jid", "job_id", "jobid", "requisitionid", "requisition_id", "job", "id"}
+TRACKING_PARAMS = {
+    "gh_src",
+    "source",
+    "src",
+    "ref",
+    "referrer",
+    "referral",
+    "lever-source",
+    "lever-origin",
+    "fbclid",
+    "gclid",
+    "mc_cid",
+    "mc_eid",
+    "trk",
+    "trackingid",
+    "refid",
+}
+LEGACY_ATTEMPT = "unknown"
+
+
+def _greenhouse_key(host: str, path: str, query: list[tuple[str, str]]) -> tuple[str, list] | None:
+    """Canonical key for Greenhouse-hosted boards, whose path already names the job."""
+    if host != "greenhouse.io" and not host.endswith(".greenhouse.io"):
+        return None
+    parts = [p for p in path.split("/") if p]
+    params = dict((k.lower(), v) for k, v in query)
+    if "jobs" in parts:
+        idx = parts.index("jobs")
+        if idx >= 1 and idx + 1 < len(parts):
+            org, job = parts[idx - 1], parts[idx + 1]
+            rest = [(k, v) for k, v in query if not (k.lower() == "gh_jid" and v == job)]
+            return f"greenhouse.io/{org}/jobs/{job}", rest
+    if parts[-2:] == ["embed", "job_app"] and params.get("for") and params.get("token"):
+        org, job = params["for"], params["token"]
+        rest = [(k, v) for k, v in query if k.lower() not in {"for", "token"}]
+        return f"greenhouse.io/{org}/jobs/{job}", rest
+    return None
+
+
+def url_key(url: str, strict: bool = False) -> str:
+    """Comparable form of a posting URL.
+
+    The default key keeps only query parameters known to identify a job. A strict key keeps
+    every parameter except known tracking ones, for checks where an unknown parameter
+    (``?opening=101``) may name a different posting.
+    """
     if not url:
         return ""
     parsed = urlparse(url if "://" in url else f"https://{url}")
-    path = re.sub(r"/(apply|application|applications/new)/?$", "", parsed.path.rstrip("/"))
-    key = f"{parsed.netloc.lower().removeprefix('www.')}{path.lower()}"
-    identifying = [
-        (name, value)
-        for name, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if name.lower() in {"gh_jid", "job_id", "jobid", "requisitionid", "requisition_id", "job", "id"}
-    ]
-    return f"{key}?{urlencode(sorted(identifying))}" if identifying else key
+    host = parsed.netloc.lower().removeprefix("www.")
+    path = re.sub(r"/(apply|application|applications/new)/?$", "", parsed.path.rstrip("/")).lower()
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    greenhouse = _greenhouse_key(host, path, query)
+    key, query = greenhouse if greenhouse else (f"{host}{path}", query)
+    if strict:
+        kept = [
+            (name.lower(), value)
+            for name, value in query
+            if name.lower() not in TRACKING_PARAMS and not name.lower().startswith("utm_")
+        ]
+    else:
+        kept = [(name.lower(), value) for name, value in query if name.lower() in IDENTIFYING_PARAMS]
+    return f"{key}?{urlencode(sorted(kept))}" if kept else key
 
 
 @dataclass
@@ -78,8 +130,16 @@ class Tracker:
         if not self.path.exists():
             return []
         with self.path.open(newline="", encoding="utf-8") as fh:
-            rows = list(csv.DictReader(fh))
-        return [{f: row.get(f, "") or "" for f in FIELDS} for row in rows]
+            reader = csv.DictReader(fh)
+            rows = [{f: row.get(f, "") or "" for f in FIELDS} for row in reader]
+            legacy = "submission_started" not in (reader.fieldnames or [])
+        if legacy:
+            # Older trackers kept submission attempts only in notes. A pending row there may
+            # hide an unconfirmed send, so it needs reconciling before anyone claims it.
+            for row in rows:
+                if row["stage"] == "pending" and not row["applied_on"]:
+                    row["submission_started"] = LEGACY_ATTEMPT
+        return rows
 
     @contextmanager
     def _lock(self):
@@ -201,10 +261,16 @@ class Tracker:
         stage: str | None = None,
         note: str | None = None,
         on: str | None = None,
+        if_stage: list[str] | None = None,
         **fields: str,
     ) -> dict:
         with self._edit() as rows:
             row = self._row(rows, row_id)
+            if if_stage and row["stage"] not in if_stage:
+                raise SubmissionBlocked(
+                    f"{row_id}: stage is now {row['stage']!r}, not {' or '.join(if_stage)}. "
+                    "Another session changed it. Read the row again before updating."
+                )
             return self._update(row, stage, note, on, fields)
 
     @staticmethod
@@ -234,10 +300,20 @@ class Tracker:
         row["updated"] = when
         return row
 
-    def claim(self, row_id: str) -> dict:
+    def claim(self, row_id: str, *, reconciled: bool = False) -> dict:
         with self._edit() as rows:
             row = self._row(rows, row_id)
-            if row["stage"] not in {"found", "pending"} or row["applied_on"] or row["submission_started"]:
+            if row["submission_started"] == LEGACY_ATTEMPT and not reconciled:
+                raise SubmissionBlocked(
+                    f"{row_id}: pending since before attempts were tracked. Its notes may record an "
+                    "unconfirmed submission. Check the notes, Sent folder and portal; confirm it with "
+                    "`track confirm --legacy-attempt`, or claim with `--reconciled` only if nothing was sent."
+                )
+            if (
+                row["stage"] not in {"found", "pending"}
+                or row["applied_on"]
+                or (row["submission_started"] and row["submission_started"] != LEGACY_ATTEMPT)
+            ):
                 raise SubmissionBlocked(
                     f"{row_id}: already attempted or ineligible. Check the tracker before sending."
                 )
@@ -252,12 +328,14 @@ class Tracker:
             if row["stage"] == "found":
                 raise SubmissionBlocked(f"{row_id}: shortlisted with no pending submission to confirm.")
             if row["stage"] == "pending" and not row["applied_on"]:
-                if not row["submission_started"] and not legacy_attempt:
+                started = row["submission_started"]
+                if started in {"", LEGACY_ATTEMPT} and not legacy_attempt:
                     raise SubmissionBlocked(
                         f"{row_id}: no recorded submission attempt. Check the posting and its history."
                     )
                 self._update(row, "applied", note, on, {})
-                row["applied_on"] = row["submission_started"] or row["applied_on"]
+                if days_since(started) is not None:
+                    row["applied_on"] = started
             return row
 
 

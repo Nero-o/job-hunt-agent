@@ -11,7 +11,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Fixed
 
 - Concurrent sessions reserve a single attempt per posting. Matching receipts update a pending submission and refresh the dashboard.
-- Tracker URL matching distinguishes embedded Greenhouse requisitions, and CV preparation can resume a reviewed target for the same posting.
+- Tracker URL matching distinguishes embedded Greenhouse requisitions and treats a hosted Greenhouse job, its redundant `gh_jid` and its embed link as one posting. CV preparation can resume a reviewed target only for the same posting URL, company and role.
+- Pending rows from trackers that predate attempt tracking need reconciling before `track claim`. `track set --if-stage` keeps a stale session from overwriting a newer stage.
 - Application workflows now update the shortlisted tracker row and check authorization before sending data to a portal.
 - Outreach approval covers the full message and its attachments, including revisions.
 

@@ -40,7 +40,7 @@ jobhunt cv list
 jobhunt cv css                          # copy the stylesheet to me/cv.css to customize
 ```
 
-Pass `--reuse` to `cv new` with the posting URL to keep an existing target for the same vacancy. A different posting needs a different slug.
+Pass `--reuse` to `cv new` with the posting URL to keep an existing target for the same vacancy. The URL must match the saved one including unknown query parameters (only tracking ones like `utm_*` are ignored), and any `--company` or `--role` given must match the target. A different posting needs a different slug.
 
 A target file sets `base` and may override `headline`, `summary`, `skills` (table) and `experience` (table of experience id → list of bullet keys, in order). Unknown ids or keys fail with the list of valid ones.
 
@@ -78,8 +78,10 @@ jobhunt status [--print] [--stale-days 21]
 
 For a new application, create the row with `--stage found`. Immediately before an authorized submission, run `jobhunt track claim <id>`. Exit 0 reserves one attempt for this session. Exit 4 means stop. Concurrent commands on the same local tracker serialize their writes. The submission date in `submission_started` stays on the row across restarts.
 
-After verifying the receipt or success screen, run `jobhunt track confirm <id> [--date YYYY-MM-DD]`. It refreshes STATUS.md and preserves later stages. Older tracker files are read automatically. Use `--legacy-attempt` only for a verified receipt whose pending attempt was recorded in old notes. If a reserved attempt has an uncertain outcome, verify it with the user before taking further action.
+After verifying the receipt or success screen, run `jobhunt track confirm <id> [--date YYYY-MM-DD]`. It refreshes STATUS.md and preserves later stages. Older tracker files are read automatically. In a tracker without the `submission_started` column, pending rows are marked `unknown`: `claim` refuses them and `confirm` needs `--legacy-attempt`. Use `--legacy-attempt` only for a verified receipt whose pending attempt was recorded in old notes. Use `claim --reconciled` only after checking that nothing was sent. If a reserved attempt has an uncertain outcome, verify it with the user before taking further action.
 
 Stages: `found`, `pending` (waiting on you), `applied`, `interviewing`, `offer`, `rejected`, `skipped`, `withdrawn`.
 
-`add` refuses a URL that's already tracked and, when `one_per_company = true`, a second active role at the same company (`--force` overrides). Notes are appended with dates, so the `notes` column is the history of each application.
+`set --if-stage <stage>` (repeatable) updates only if the row is still at a stage you read; otherwise it exits 4 and changes nothing. Use it when a session may be stale, so it cannot move a confirmed application back to `pending`.
+
+`add` refuses a URL that's already tracked, even with `--force` (Greenhouse board links, `?gh_jid=` copies of them and embed links resolve to the same job), and, when `one_per_company = true`, a second active role at the same company (`--force` overrides). Notes are appended with dates, so the `notes` column is the history of each application.

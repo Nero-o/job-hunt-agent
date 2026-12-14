@@ -2,7 +2,15 @@ from datetime import date
 
 import pytest
 
-from jobhunt.tracker import DuplicateError, Tracker, TrackerError, company_key, render_status, url_key
+from jobhunt.tracker import (
+    DuplicateError,
+    SubmissionBlocked,
+    Tracker,
+    TrackerError,
+    company_key,
+    render_status,
+    url_key,
+)
 
 
 def test_company_key_ignores_suffixes_and_case():
@@ -82,3 +90,58 @@ def test_greenhouse_embedded_roles_survive_deduplication(tmp_path):
     assert tracker.find(url + "101") == [second]
     with pytest.raises(DuplicateError):
         tracker.add("Demo", "Frontend", url + "100", force=True)
+
+
+def test_hosted_greenhouse_ignores_redundant_gh_jid_even_when_forced(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    first = tracker.add("Demo", "Engineer", "https://boards.greenhouse.io/demo/jobs/123", stage="found")
+    for same in [
+        "https://boards.greenhouse.io/demo/jobs/123?gh_jid=123",
+        "https://job-boards.greenhouse.io/demo/jobs/123?gh_src=ref",
+        "https://boards.greenhouse.io/embed/job_app?for=demo&token=123",
+    ]:
+        assert tracker.find(same) == [first]
+        with pytest.raises(DuplicateError):
+            tracker.add("Demo", "Engineer", same, stage="found", force=True)
+    assert url_key("https://boards.greenhouse.io/embed/job_app?for=demo&token=124") != url_key(
+        "https://boards.greenhouse.io/embed/job_app?for=demo&token=123"
+    )
+
+
+def test_strict_url_key_keeps_unknown_params_and_drops_tracking():
+    url = "https://example.com/careers?opening=100"
+    assert url_key(url) == url_key("https://example.com/careers?opening=101")
+    assert url_key(url, strict=True) != url_key("https://example.com/careers?opening=101", strict=True)
+    assert url_key(url, strict=True) == url_key(url + "&utm_source=x&gh_src=y", strict=True)
+
+
+def test_legacy_pending_row_needs_reconciling_before_claim(tmp_path):
+    path = tmp_path / "tracker.csv"
+    path.write_text(
+        "id,company,role,url,portal,stage,applied_on,salary_ask,cv,notes,updated\n"
+        "old,Demo,Engineer,,,pending,,,,2025-01-02: Submission awaiting confirmation,2025-01-02\n"
+        "loom,Hooli,Staff,,,pending,,,,2025-01-02: needs a Loom video,2025-01-02\n"
+    )
+    tracker = Tracker(path)
+    tracker.add("Other", "Engineer", stage="found")  # rewriting the file keeps the marker
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("old")
+    with pytest.raises(SubmissionBlocked):
+        tracker.confirm("old", "Receipt")
+    assert tracker.confirm("old", "Receipt", "2025-01-03", legacy_attempt=True)["stage"] == "applied"
+    assert tracker.get("old")["applied_on"] == "2025-01-03"
+    assert tracker.claim("loom", reconciled=True)["submission_started"]
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("loom", reconciled=True)
+
+
+def test_conditional_update_refuses_a_stage_changed_by_another_session(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    tracker.add("Demo", "Engineer", stage="found")
+    tracker.claim("demo-engineer")
+    tracker.confirm("demo-engineer", "Receipt")
+    with pytest.raises(SubmissionBlocked):
+        tracker.update("demo-engineer", stage="pending", note="CV prepared", if_stage=["found"])
+    assert tracker.get("demo-engineer")["stage"] == "applied"
+    row = tracker.update("demo-engineer", stage="pending", note="Take-home test", if_stage=["applied"])
+    assert row["stage"] == "pending"

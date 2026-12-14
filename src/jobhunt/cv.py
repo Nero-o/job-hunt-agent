@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 
 from jobhunt.pdf import html_to_pdf, page_count
-from jobhunt.tracker import url_key
+from jobhunt.tracker import company_key, url_key
 from jobhunt.workspace import ConfigError, Workspace
 
 OVERRIDABLE = ("headline", "summary", "skills", "experience")
@@ -195,8 +195,21 @@ def new_target(
     except FileExistsError:
         if not reuse:
             raise ConfigError(f"{path} already exists.") from None
-        if not url or url_key(ws.target(slug).get("url", "")) != url_key(url):
+        saved = ws.target(slug)
+        if not url or url_key(saved.get("url", ""), strict=True) != url_key(url, strict=True):
             raise ConfigError(
                 f"{path} belongs to a different or unknown posting. Check the URL and slug."
+            ) from None
+        mismatched = [
+            f"{field} {saved.get(field, '')!r} (asked for {given!r})"
+            for field, given, same in (
+                ("company", company, lambda a, b: company_key(a) == company_key(b)),
+                ("role", role, lambda a, b: " ".join(a.lower().split()) == " ".join(b.lower().split())),
+            )
+            if given and saved.get(field) and not same(saved[field], given)
+        ]
+        if mismatched:
+            raise ConfigError(
+                f"{path} was written for {', '.join(mismatched)}. Use a distinct slug for another posting."
             ) from None
     return path
