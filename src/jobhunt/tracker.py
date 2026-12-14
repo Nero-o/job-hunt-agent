@@ -99,6 +99,7 @@ LEGACY_ATTEMPT = "unknown"
 # latest note of a pending row, so recruiter notes or "not applied yet" don't count.
 ATTEMPT_NOTE = re.compile(r"awaiting confirmation|\bsubmitted\b|\bsubmission\b", re.IGNORECASE)
 RELEASE_NOTE = "Reservation released, nothing sent"
+RELEASE_STAGES = {"found", "pending", "skipped", "withdrawn"}
 
 
 def _portal_key(host: str, path: str, query: list[tuple[str, str]]) -> str | None:
@@ -378,14 +379,19 @@ class Tracker:
                 row, "pending", "Submission awaiting confirmation", row["submission_started"], {}
             )
 
-    def release(self, row_id: str, reason: str, stage: str = "pending") -> dict:
-        """Undo a claim after the user confirmed nothing was sent."""
-        check_stage(stage)
-        if stage not in {"found", "pending", "skipped", "withdrawn"}:
-            raise TrackerError("A released row goes back to found, pending, skipped or withdrawn.")
+    def release(self, row_id: str, reason: str, stage: str | None = None) -> dict:
+        """Undo a claim after the user confirmed nothing was sent.
+
+        Works at any stage short of a recorded application, so a claimed row that was later
+        skipped or moved back to found does not block its posting for good.
+        """
+        if stage is not None:
+            check_stage(stage)
+            if stage not in RELEASE_STAGES:
+                raise TrackerError(f"A released row goes back to {', '.join(sorted(RELEASE_STAGES))}.")
         with self._edit() as rows:
             row = self._row(rows, row_id)
-            if row["stage"] != "pending" or row["applied_on"] or not recorded_attempt(row):
+            if row["applied_on"] or not recorded_attempt(row):
                 raise SubmissionBlocked(f"{row_id}: no open reservation to release.")
             row["submission_started"] = ""
             return self._update(row, stage, f"{RELEASE_NOTE}: {reason}", None, {})
@@ -403,6 +409,13 @@ class Tracker:
             row = self._row(rows, row_id)
             if row["stage"] == "found":
                 raise SubmissionBlocked(f"{row_id}: shortlisted with no pending submission to confirm.")
+            if row["stage"] in {"skipped", "withdrawn"} or (
+                row["stage"] == "rejected" and not row["applied_on"]
+            ):
+                raise SubmissionBlocked(
+                    f"{row_id}: marked {row['stage']}, so a receipt contradicts the tracker. Check with the "
+                    "user; if it was submitted, record it with `track set --stage applied`."
+                )
             if row["stage"] == "pending" and not row["applied_on"]:
                 started = row["submission_started"]
                 if not recorded_attempt(row) and not (legacy_attempt or by_user):

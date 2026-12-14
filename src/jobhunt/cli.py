@@ -465,9 +465,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--note", required=True, help="why nothing was sent, e.g. login wall")
     q.add_argument(
         "--stage",
-        default="pending",
-        choices=["found", "pending", "skipped", "withdrawn"],
-        help="stage after release (default: pending)",
+        choices=sorted(tracker.RELEASE_STAGES),
+        help="stage after release (default: keep the current stage)",
     )
     q.set_defaults(func=cmd_track_release)
     q = t_sub.add_parser("set", help="update stage, add a dated note, or fix fields")

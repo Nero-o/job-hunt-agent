@@ -270,3 +270,30 @@ def test_user_submitted_handoff_can_be_confirmed(tmp_path):
     row = tracker.confirm("hooli-staff", "Receipt", "2025-02-01", by_user=True)
     assert row["stage"] == "applied" and row["applied_on"] == "2025-02-01"
     assert "Submitted by the user" in row["notes"]
+
+
+def test_confirm_refuses_a_receipt_for_a_skipped_or_withdrawn_row(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    tracker.add("Demo", "Engineer", stage="found")
+    tracker.claim("demo-engineer")
+    tracker.release("demo-engineer", "Login wall", stage="skipped")
+    with pytest.raises(SubmissionBlocked, match="contradicts"):
+        tracker.confirm("demo-engineer", "Receipt")
+    tracker.update("demo-engineer", stage="withdrawn")
+    with pytest.raises(SubmissionBlocked):
+        tracker.confirm("demo-engineer", "Receipt", by_user=True)
+    assert tracker.get("demo-engineer")["stage"] == "withdrawn"
+
+
+def test_release_frees_a_claimed_row_that_left_pending(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    url = "https://jobs.lever.co/acme/1"
+    tracker.add("Acme", "Engineer", url, stage="found")
+    tracker.claim("acme-engineer")
+    tracker.update("acme-engineer", stage="skipped", note="Hard rule: on-call")
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("acme-engineer")
+    row = tracker.release("acme-engineer", "Skipped before sending")
+    assert row["stage"] == "skipped" and not row["submission_started"]
+    tracker.update("acme-engineer", stage="found", note="Rule waived by the user")
+    assert tracker.claim("acme-engineer")["submission_started"]
