@@ -73,11 +73,32 @@ TRACKING_PARAMS = {
     "trackingid",
     "refid",
 }
+IDENTIFYING_PARAMS = {
+    "gh_jid",
+    "opening",
+    "openingid",
+    "job",
+    "jobid",
+    "job_id",
+    "jobreqid",
+    "currentjobid",
+    "posting",
+    "postingid",
+    "posting_id",
+    "requisition",
+    "requisitionid",
+    "requisition_id",
+    "reqid",
+    "req_id",
+    "vacancy",
+    "vacancyid",
+    "id",
+}
 LEGACY_ATTEMPT = "unknown"
-ATTEMPT_NOTE = re.compile(
-    r"awaiting confirmation|submi(?:t|ts|tted|tting|ssion)\b|\bsent\b|\bapplied\b|enviad",
-    re.IGNORECASE,
-)
+# Phrases earlier versions wrote when a submission was under way. Matched only against the
+# latest note of a pending row, so recruiter notes or "not applied yet" don't count.
+ATTEMPT_NOTE = re.compile(r"awaiting confirmation|\bsubmitted\b|\bsubmission\b", re.IGNORECASE)
+RELEASE_NOTE = "Reservation released, nothing sent"
 
 
 def _portal_key(host: str, path: str, query: list[tuple[str, str]]) -> str | None:
@@ -99,12 +120,14 @@ def _portal_key(host: str, path: str, query: list[tuple[str, str]]) -> str | Non
     return None
 
 
-def url_key(url: str) -> str:
+def url_key(url: str, strict: bool = False) -> str:
     """Comparable form of a posting URL.
 
     Known portals (Greenhouse boards and embeds, Lever, Ashby) key on the job id in the URL.
-    Anywhere else every query parameter except known tracking ones is kept, because an
-    unknown one (``?opening=101``, ``?gh_jid=101``) may name a different posting.
+    Elsewhere the default key keeps only query parameters that name a job (``?opening=101``,
+    ``?gh_jid=101``), so a link with ``?lang=en`` still matches: a false duplicate is safer
+    than applying twice. A strict key keeps every non-tracking parameter, for reusing a
+    reviewed CV only when the URL is the same.
     """
     if not url:
         return ""
@@ -115,24 +138,35 @@ def url_key(url: str) -> str:
     known = _portal_key(host, path, query)
     if known:
         return known
-    kept = [
-        (name.lower(), value)
-        for name, value in query
-        if name.lower() not in TRACKING_PARAMS and not name.lower().startswith("utm_")
-    ]
+    if strict:
+        kept = [
+            (name.lower(), value)
+            for name, value in query
+            if name.lower() not in TRACKING_PARAMS and not name.lower().startswith("utm_")
+        ]
+    else:
+        kept = [(name.lower(), value) for name, value in query if name.lower() in IDENTIFYING_PARAMS]
     return f"{host}{path}?{urlencode(sorted(kept))}" if kept else f"{host}{path}"
 
 
 def unreconciled_attempt(row: dict) -> bool:
     """A row whose history may hide a submission made before attempts were tracked.
 
-    Trackers rewritten by an intermediate version carry the column but leave it empty, so a
-    documented attempt in the notes counts as well. The stage is ignored on purpose: moving
-    the row to `skipped` or back to `found` does not undo a send.
+    `load` marks such rows with ``unknown`` and the next write keeps the mark, so moving the
+    row to `skipped` or `found` afterwards does not hide it.
     """
-    if row["submission_started"] == LEGACY_ATTEMPT:
-        return True
-    return not row["submission_started"] and not row["applied_on"] and bool(ATTEMPT_NOTE.search(row["notes"]))
+    return row["submission_started"] == LEGACY_ATTEMPT
+
+
+def _looks_attempted(row: dict) -> bool:
+    note = last_note(row["notes"]).split(": ", 1)[-1]
+    return (
+        row["stage"] == "pending"
+        and not row["submission_started"]
+        and not row["applied_on"]
+        and not note.startswith(RELEASE_NOTE)
+        and bool(ATTEMPT_NOTE.search(note))
+    )
 
 
 def recorded_attempt(row: dict) -> bool:
@@ -151,12 +185,11 @@ class Tracker:
             reader = csv.DictReader(fh)
             rows = [{f: row.get(f, "") or "" for f in FIELDS} for row in reader]
             legacy = "submission_started" not in (reader.fieldnames or [])
-        if legacy:
-            # Older trackers kept submission attempts only in notes. A pending row there may
-            # hide an unconfirmed send, so it needs reconciling before anyone claims it.
-            for row in rows:
-                if row["stage"] == "pending" and not row["applied_on"]:
-                    row["submission_started"] = LEGACY_ATTEMPT
+        for row in rows:
+            # Older trackers kept attempts only in notes, and a version of this tool rewrote
+            # them with an empty column. A pending row there may hide an unconfirmed send.
+            if (legacy and row["stage"] == "pending" and not row["applied_on"]) or _looks_attempted(row):
+                row["submission_started"] = LEGACY_ATTEMPT
         return rows
 
     @contextmanager
@@ -345,17 +378,39 @@ class Tracker:
                 row, "pending", "Submission awaiting confirmation", row["submission_started"], {}
             )
 
-    def confirm(self, row_id: str, note: str, on: str | None = None, *, legacy_attempt: bool = False) -> dict:
+    def release(self, row_id: str, reason: str, stage: str = "pending") -> dict:
+        """Undo a claim after the user confirmed nothing was sent."""
+        check_stage(stage)
+        if stage not in {"found", "pending", "skipped", "withdrawn"}:
+            raise TrackerError("A released row goes back to found, pending, skipped or withdrawn.")
+        with self._edit() as rows:
+            row = self._row(rows, row_id)
+            if row["stage"] != "pending" or row["applied_on"] or not recorded_attempt(row):
+                raise SubmissionBlocked(f"{row_id}: no open reservation to release.")
+            row["submission_started"] = ""
+            return self._update(row, stage, f"{RELEASE_NOTE}: {reason}", None, {})
+
+    def confirm(
+        self,
+        row_id: str,
+        note: str,
+        on: str | None = None,
+        *,
+        legacy_attempt: bool = False,
+        by_user: bool = False,
+    ) -> dict:
         with self._edit() as rows:
             row = self._row(rows, row_id)
             if row["stage"] == "found":
                 raise SubmissionBlocked(f"{row_id}: shortlisted with no pending submission to confirm.")
             if row["stage"] == "pending" and not row["applied_on"]:
                 started = row["submission_started"]
-                if (not started or unreconciled_attempt(row)) and not legacy_attempt:
+                if not recorded_attempt(row) and not (legacy_attempt or by_user):
                     raise SubmissionBlocked(
                         f"{row_id}: no recorded submission attempt. Check the posting and its history."
                     )
+                if by_user and not recorded_attempt(row):
+                    note = f"Submitted by the user. {note}"
                 self._update(row, "applied", note, on, {})
                 if days_since(started) is not None:
                     row["applied_on"] = started

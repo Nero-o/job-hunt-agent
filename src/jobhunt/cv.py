@@ -196,7 +196,7 @@ def new_target(
         if not reuse:
             raise ConfigError(f"{path} already exists.") from None
         saved = ws.target(slug)
-        if not url or url_key(saved.get("url", "")) != url_key(url):
+        if not url or url_key(saved.get("url", ""), strict=True) != url_key(url, strict=True):
             raise ConfigError(
                 f"{path} belongs to a different or unknown posting. Check the URL and slug."
             ) from None

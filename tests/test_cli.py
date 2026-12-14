@@ -155,3 +155,12 @@ def test_claim_blocks_legacy_pending_attempt(home):
         "id,company,role,stage,notes\nold,Demo,Engineer,pending,Submission awaiting confirmation\n"
     )
     assert main(["track", "claim", "old"]) == EXIT_BLOCKED
+
+
+def test_release_and_by_user_confirm_from_the_cli(home):
+    assert main(["track", "add", "--company", "Demo", "--role", "Engineer", "--stage", "found"]) == EXIT_OK
+    assert main(["track", "claim", "demo-engineer"]) == EXIT_OK
+    assert main(["track", "release", "demo-engineer", "--note", "Login wall, nothing sent"]) == EXIT_OK
+    assert main(["track", "confirm", "demo-engineer"]) == EXIT_BLOCKED
+    assert main(["track", "confirm", "demo-engineer", "--by-user"]) == EXIT_OK
+    assert "Applied, waiting (1)" in (home / "STATUS.md").read_text()

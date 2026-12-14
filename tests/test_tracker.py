@@ -111,7 +111,11 @@ def test_hosted_greenhouse_ignores_redundant_gh_jid_even_when_forced(tmp_path):
 def test_generic_urls_keep_unknown_params_and_known_portals_use_the_job_id(tmp_path):
     url = "https://example.com/careers?opening=100"
     assert url_key(url) != url_key("https://example.com/careers?opening=101")
-    assert url_key(url) == url_key(url + "&utm_source=x&gh_src=y")
+    assert url_key(url) == url_key(url + "&utm_source=x&gh_src=y&lang=en")
+    view = "https://www.linkedin.com/jobs/view/123"
+    assert url_key(view) == url_key(view + "/?alternateChannel=search&lang=en")
+    assert url_key(url, strict=True) != url_key(url + "&lang=en", strict=True)
+    assert url_key(url, strict=True) == url_key(url + "&utm_source=x", strict=True)
     assert url_key("https://jobs.lever.co/acme/1/apply?lever-source=x&foo=1") == url_key(
         "jobs.lever.co/acme/1"
     )
@@ -231,3 +235,38 @@ def test_reconciled_does_not_override_a_dated_attempt_on_a_skipped_duplicate(tmp
     )
     with pytest.raises(SubmissionBlocked, match="also tracked"):
         tracker.claim("dup", reconciled=True)
+
+
+def test_ordinary_notes_do_not_block_a_claim(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    for i, note in enumerate(
+        ["Role sent by recruiter Jane", "not applied yet, referral pending", "must resubmit"]
+    ):
+        row = tracker.add(f"Co{i}", "Engineer", stage="found", note=note)
+        assert tracker.claim(row["id"])["submission_started"]
+    row = tracker.add("Hooli", "Staff", stage="pending", note="needs a Loom video")
+    assert tracker.claim(row["id"])["submission_started"]
+
+
+def test_release_reopens_a_claim_only_once_nothing_was_sent(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    tracker.add("Demo", "Engineer", stage="found")
+    with pytest.raises(SubmissionBlocked):
+        tracker.release("demo-engineer", "nothing to release")
+    tracker.claim("demo-engineer")
+    row = tracker.release("demo-engineer", "Login wall before the form, submission not possible")
+    assert row["stage"] == "pending" and not row["submission_started"]
+    assert tracker.claim("demo-engineer")["submission_started"]
+    tracker.confirm("demo-engineer", "Receipt")
+    with pytest.raises(SubmissionBlocked):
+        tracker.release("demo-engineer", "too late")
+
+
+def test_user_submitted_handoff_can_be_confirmed(tmp_path):
+    tracker = Tracker(tmp_path / "tracker.csv")
+    tracker.add("Hooli", "Staff", stage="pending", note="needs a Loom video")
+    with pytest.raises(SubmissionBlocked):
+        tracker.confirm("hooli-staff", "Receipt")
+    row = tracker.confirm("hooli-staff", "Receipt", "2025-02-01", by_user=True)
+    assert row["stage"] == "applied" and row["applied_on"] == "2025-02-01"
+    assert "Submitted by the user" in row["notes"]

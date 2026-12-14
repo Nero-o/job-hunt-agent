@@ -20,7 +20,7 @@
    | Offer | `offer` | figures exactly as written |
    | Recruiter outreach for a new role | new `found` entry | source and contact |
 
-   For a receipt, match the role and posting URL or requisition ID as well as the company. Leave ambiguous matches for the user. For a matching attempt, run `jobhunt track confirm <id> --date <email date> --note "<confirmation>"`. This refreshes the dashboard and preserves later stages on repeated receipts. For older rows, use `--legacy-attempt` only when the notes establish a pending submission for this exact receipt.
+   For a receipt, match the role and posting URL or requisition ID as well as the company. Leave ambiguous matches for the user. For a matching attempt, run `jobhunt track confirm <id> --date <email date> --note "<confirmation>"`. This refreshes the dashboard and preserves later stages on repeated receipts. For older rows, use `--legacy-attempt` only when the notes establish a pending submission for this exact receipt. For a pending handoff the user completed themselves (login, video, test), use `--by-user`.
 
    If a later event such as a take-home test confirms receipt while submission is still awaiting confirmation, confirm the attempt first. Then record the new action and deadline.
 

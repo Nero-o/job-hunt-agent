@@ -296,8 +296,19 @@ def cmd_track_claim(args) -> int:
 def cmd_track_confirm(args) -> int:
     ws = workspace(args)
     store = tracker.Tracker(ws.tracker_path)
-    row = store.confirm(args.id, args.note, args.date, legacy_attempt=args.legacy_attempt)
+    row = store.confirm(
+        args.id, args.note, args.date, legacy_attempt=args.legacy_attempt, by_user=args.by_user
+    )
     print(ok(f"{row['id']}: {row['stage']}"))
+    store.write_status(ws.status_path)
+    return EXIT_OK
+
+
+def cmd_track_release(args) -> int:
+    ws = workspace(args)
+    store = tracker.Tracker(ws.tracker_path)
+    row = store.release(args.id, args.note, args.stage)
+    print(ok(f"Released the reservation on {row['id']} ({row['stage']})."))
     store.write_status(ws.status_path)
     return EXIT_OK
 
@@ -443,7 +454,22 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="confirm a verified attempt recorded only in older notes",
     )
+    q.add_argument(
+        "--by-user",
+        action="store_true",
+        help="confirm a pending handoff the user submitted themselves",
+    )
     q.set_defaults(func=cmd_track_confirm)
+    q = t_sub.add_parser("release", help="undo a claim once the user confirmed nothing was sent")
+    q.add_argument("id")
+    q.add_argument("--note", required=True, help="why nothing was sent, e.g. login wall")
+    q.add_argument(
+        "--stage",
+        default="pending",
+        choices=["found", "pending", "skipped", "withdrawn"],
+        help="stage after release (default: pending)",
+    )
+    q.set_defaults(func=cmd_track_release)
     q = t_sub.add_parser("set", help="update stage, add a dated note, or fix fields")
     q.add_argument("id")
     q.add_argument("--stage", choices=tracker.STAGES)
