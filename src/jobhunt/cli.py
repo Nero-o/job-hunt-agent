@@ -73,7 +73,8 @@ def cmd_init(args) -> int:
     print(
         "\nNext:\n"
         f"  1. Drop your current CV (PDF) in {root.name}/base/\n"
-        "  2. Open your coding agent here and run the setup workflow (Claude Code: /setup)\n"
+        "  2. Open your coding agent here and run the setup workflow in the repository root\n"
+        "     Codex CLI: $jobhunt-setup | Claude Code: /setup\n"
         "  3. Run `jobhunt doctor` to check everything"
     )
     return EXIT_OK

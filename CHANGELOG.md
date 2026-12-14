@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Seven Codex CLI skills for the job-search workflows and tracker dashboard, with setup and browser integration instructions.
+
 ## [0.1.0] - 2026-11-19
 
 ### Added

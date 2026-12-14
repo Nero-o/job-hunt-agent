@@ -14,6 +14,13 @@ def home(tmp_path, monkeypatch):
     return path
 
 
+def test_init_shows_setup_shortcuts(tmp_path, capsys):
+    assert main(["--home", str(tmp_path / "me"), "init"]) == EXIT_OK
+    output = capsys.readouterr().out
+    assert "$jobhunt-setup" in output
+    assert "/setup" in output
+
+
 def test_init_twice_needs_force(home, capsys):
     assert main(["init"]) == EXIT_ERROR
     assert "--force" in capsys.readouterr().err
