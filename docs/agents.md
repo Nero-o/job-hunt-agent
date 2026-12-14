@@ -32,14 +32,22 @@ Tool support changes quickly; check your agent's docs if a file isn't picked up.
 
 For a local smoke test, enter `$jobhunt-status` after `jobhunt init`. Check that Codex reports the tracker counts and writes `me/STATUS.md`. Skills live in `.agents/skills/` and use the repository's shared instructions. [Codex skills guide](https://developers.openai.com/codex/skills/)
 
-For live searches, give Codex access to web search and allow the CLI to fetch the selected public postings. For browser-driven applications, install Node.js with `npx`, then register Playwright from your terminal:
+For live searches, give Codex access to web search and allow the CLI to fetch the selected public postings. For browser-driven applications, install Node.js with `npx` and Google Chrome in the environment that runs Codex. Register Playwright from your terminal:
 
 ```bash
 codex mcp add playwright -- npx -y @playwright/mcp@latest --isolated
 codex mcp list
 ```
 
-Start a new Codex session and check `/mcp` for the browser tools. The isolated browser starts with a fresh profile. If browser tools are unavailable, Codex can prepare the application and log the URL and remaining manual step as pending. For inbox review, connect an email tool with search and read access, or paste the relevant threads. Sending requires a send-capable tool and approval for the individual message. [Codex MCP guide](https://developers.openai.com/codex/mcp/)
+If you already have a Chromium binary, you can register it explicitly. For a machine without a display, use:
+
+```bash
+codex mcp add playwright -- npx -y @playwright/mcp@latest --isolated --headless --executable-path "/absolute/path/to/chromium"
+```
+
+Start a new Codex session, check `/mcp`, then ask Codex to open `about:blank` with Playwright. Verify the browser reports that page URL. If launch fails, check the executable path and whether the session needs `--headless`. The isolated browser starts with a fresh profile.
+
+If browser tools are unavailable, Codex can prepare the application and log the URL and remaining manual step as pending. For inbox review, connect an email tool with search and read access, or paste the relevant threads. Sending requires a send-capable tool and approval for the individual message. [Codex MCP guide](https://developers.openai.com/codex/mcp/)
 
 ## Browser automation without Claude in Chrome
 

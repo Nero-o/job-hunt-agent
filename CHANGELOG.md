@@ -8,6 +8,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - Seven Codex CLI skills for the job-search workflows and tracker dashboard, with setup and browser integration instructions.
 
+### Fixed
+
+- Application workflows now update the shortlisted tracker row and check authorization before sending data to a portal.
+- Outreach approval covers the full message and its attachments, including revisions.
+
 ## [0.1.0] - 2026-11-19
 
 ### Added
