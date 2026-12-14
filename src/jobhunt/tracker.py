@@ -56,7 +56,6 @@ def company_key(name: str) -> str:
     return key or raw
 
 
-IDENTIFYING_PARAMS = {"gh_jid", "job_id", "jobid", "requisitionid", "requisition_id", "job", "id"}
 TRACKING_PARAMS = {
     "gh_src",
     "source",
@@ -75,33 +74,37 @@ TRACKING_PARAMS = {
     "refid",
 }
 LEGACY_ATTEMPT = "unknown"
+ATTEMPT_NOTE = re.compile(
+    r"awaiting confirmation|submi(?:t|ts|tted|tting|ssion)\b|\bsent\b|\bapplied\b|enviad",
+    re.IGNORECASE,
+)
 
 
-def _greenhouse_key(host: str, path: str, query: list[tuple[str, str]]) -> tuple[str, list] | None:
-    """Canonical key for Greenhouse-hosted boards, whose path already names the job."""
-    if host != "greenhouse.io" and not host.endswith(".greenhouse.io"):
-        return None
+def _portal_key(host: str, path: str, query: list[tuple[str, str]]) -> str | None:
+    """Canonical key for portals whose URL format is known: the path names the job."""
     parts = [p for p in path.split("/") if p]
-    params = dict((k.lower(), v) for k, v in query)
-    if "jobs" in parts:
-        idx = parts.index("jobs")
-        if idx >= 1 and idx + 1 < len(parts):
-            org, job = parts[idx - 1], parts[idx + 1]
-            rest = [(k, v) for k, v in query if not (k.lower() == "gh_jid" and v == job)]
-            return f"greenhouse.io/{org}/jobs/{job}", rest
-    if parts[-2:] == ["embed", "job_app"] and params.get("for") and params.get("token"):
-        org, job = params["for"], params["token"]
-        rest = [(k, v) for k, v in query if k.lower() not in {"for", "token"}]
-        return f"greenhouse.io/{org}/jobs/{job}", rest
+    if host == "greenhouse.io" or host.endswith(".greenhouse.io"):
+        params = {k.lower(): v for k, v in query}
+        if "jobs" in parts:
+            idx = parts.index("jobs")
+            if idx >= 1 and idx + 1 < len(parts):
+                return f"greenhouse.io/{parts[idx - 1]}/jobs/{parts[idx + 1]}"
+        if parts[-2:] == ["embed", "job_app"] and params.get("for") and params.get("token"):
+            return f"greenhouse.io/{params['for'].lower()}/jobs/{params['token']}"
+        return None
+    if host in {"jobs.lever.co", "jobs.eu.lever.co"} and len(parts) >= 2:
+        return f"{host}/{parts[0]}/{parts[1]}"
+    if host == "jobs.ashbyhq.com" and len(parts) >= 2:
+        return f"{host}/{parts[0]}/{parts[1]}"
     return None
 
 
-def url_key(url: str, strict: bool = False) -> str:
+def url_key(url: str) -> str:
     """Comparable form of a posting URL.
 
-    The default key keeps only query parameters known to identify a job. A strict key keeps
-    every parameter except known tracking ones, for checks where an unknown parameter
-    (``?opening=101``) may name a different posting.
+    Known portals (Greenhouse boards and embeds, Lever, Ashby) key on the job id in the URL.
+    Anywhere else every query parameter except known tracking ones is kept, because an
+    unknown one (``?opening=101``, ``?gh_jid=101``) may name a different posting.
     """
     if not url:
         return ""
@@ -109,17 +112,31 @@ def url_key(url: str, strict: bool = False) -> str:
     host = parsed.netloc.lower().removeprefix("www.")
     path = re.sub(r"/(apply|application|applications/new)/?$", "", parsed.path.rstrip("/")).lower()
     query = parse_qsl(parsed.query, keep_blank_values=True)
-    greenhouse = _greenhouse_key(host, path, query)
-    key, query = greenhouse if greenhouse else (f"{host}{path}", query)
-    if strict:
-        kept = [
-            (name.lower(), value)
-            for name, value in query
-            if name.lower() not in TRACKING_PARAMS and not name.lower().startswith("utm_")
-        ]
-    else:
-        kept = [(name.lower(), value) for name, value in query if name.lower() in IDENTIFYING_PARAMS]
-    return f"{key}?{urlencode(sorted(kept))}" if kept else key
+    known = _portal_key(host, path, query)
+    if known:
+        return known
+    kept = [
+        (name.lower(), value)
+        for name, value in query
+        if name.lower() not in TRACKING_PARAMS and not name.lower().startswith("utm_")
+    ]
+    return f"{host}{path}?{urlencode(sorted(kept))}" if kept else f"{host}{path}"
+
+
+def unreconciled_attempt(row: dict) -> bool:
+    """A pending row whose history may hide a submission made before attempts were tracked.
+
+    Trackers rewritten by an intermediate version carry the column but leave it empty, so a
+    documented attempt in the notes counts as well.
+    """
+    if row["submission_started"] == LEGACY_ATTEMPT:
+        return True
+    return (
+        row["stage"] == "pending"
+        and not row["submission_started"]
+        and not row["applied_on"]
+        and bool(ATTEMPT_NOTE.search(row["notes"]))
+    )
 
 
 @dataclass
@@ -303,10 +320,10 @@ class Tracker:
     def claim(self, row_id: str, *, reconciled: bool = False) -> dict:
         with self._edit() as rows:
             row = self._row(rows, row_id)
-            if row["submission_started"] == LEGACY_ATTEMPT and not reconciled:
+            if unreconciled_attempt(row) and not reconciled:
                 raise SubmissionBlocked(
-                    f"{row_id}: pending since before attempts were tracked. Its notes may record an "
-                    "unconfirmed submission. Check the notes, Sent folder and portal; confirm it with "
+                    f"{row_id}: pending with a possible submission from before attempts were tracked. "
+                    "Check the notes, Sent folder and portal; confirm it with "
                     "`track confirm --legacy-attempt`, or claim with `--reconciled` only if nothing was sent."
                 )
             if (
@@ -316,6 +333,20 @@ class Tracker:
             ):
                 raise SubmissionBlocked(
                     f"{row_id}: already attempted or ineligible. Check the tracker before sending."
+                )
+            key = url_key(row["url"])
+            twins = [
+                r["id"]
+                for r in rows
+                if key
+                and r is not row
+                and url_key(r["url"]) == key
+                and not (r["stage"] == "skipped" and not r["applied_on"] and not r["submission_started"])
+            ]
+            if twins:
+                raise SubmissionBlocked(
+                    f"{row_id}: the same posting is also tracked as {', '.join(twins)}. Check which row "
+                    "holds its history, mark the other `skipped` with a note, then claim again."
                 )
             row["submission_started"] = today()
             return self._update(
@@ -329,7 +360,7 @@ class Tracker:
                 raise SubmissionBlocked(f"{row_id}: shortlisted with no pending submission to confirm.")
             if row["stage"] == "pending" and not row["applied_on"]:
                 started = row["submission_started"]
-                if started in {"", LEGACY_ATTEMPT} and not legacy_attempt:
+                if (not started or unreconciled_attempt(row)) and not legacy_attempt:
                     raise SubmissionBlocked(
                         f"{row_id}: no recorded submission attempt. Check the posting and its history."
                     )

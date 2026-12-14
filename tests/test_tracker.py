@@ -108,11 +108,55 @@ def test_hosted_greenhouse_ignores_redundant_gh_jid_even_when_forced(tmp_path):
     )
 
 
-def test_strict_url_key_keeps_unknown_params_and_drops_tracking():
+def test_generic_urls_keep_unknown_params_and_known_portals_use_the_job_id(tmp_path):
     url = "https://example.com/careers?opening=100"
-    assert url_key(url) == url_key("https://example.com/careers?opening=101")
-    assert url_key(url, strict=True) != url_key("https://example.com/careers?opening=101", strict=True)
-    assert url_key(url, strict=True) == url_key(url + "&utm_source=x&gh_src=y", strict=True)
+    assert url_key(url) != url_key("https://example.com/careers?opening=101")
+    assert url_key(url) == url_key(url + "&utm_source=x&gh_src=y")
+    assert url_key("https://jobs.lever.co/acme/1/apply?lever-source=x&foo=1") == url_key(
+        "jobs.lever.co/acme/1"
+    )
+    assert url_key("https://jobs.ashbyhq.com/acme/2/application?x=1") == url_key(
+        "https://jobs.ashbyhq.com/acme/2"
+    )
+    tracker = Tracker(tmp_path / "tracker.csv")
+    first = tracker.add("Demo", "Frontend", url)
+    second = tracker.add("Demo", "Backend", "https://example.com/careers?opening=101", force=True)
+    assert tracker.find("https://example.com/careers?opening=101") == [second]
+    assert tracker.find(url + "&utm_source=news") == [first]
+
+
+HEADER = "id,company,role,url,portal,stage,applied_on,salary_ask,cv,notes,updated,submission_started\n"
+
+
+def test_claim_stops_while_the_same_posting_has_another_row(tmp_path):
+    path = tmp_path / "tracker.csv"
+    path.write_text(
+        HEADER
+        + "a,Demo,Engineer,https://boards.greenhouse.io/demo/jobs/123,,found,,,,,2025-01-02,\n"
+        + "b,Demo,Engineer 2,https://boards.greenhouse.io/demo/jobs/123?gh_jid=123,,found,,,,,2025-01-02,\n"
+    )
+    tracker = Tracker(path)
+    for row_id in ("a", "b"):
+        with pytest.raises(SubmissionBlocked):
+            tracker.claim(row_id)
+    tracker.update("b", stage="skipped", note="Duplicate of a")
+    assert tracker.claim("a")["submission_started"]
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("b")
+
+
+def test_attempt_documented_in_notes_needs_reconciling_after_column_migration(tmp_path):
+    path = tmp_path / "tracker.csv"
+    path.write_text(
+        HEADER
+        + "old,Demo,Engineer,,,pending,,,,2025-01-02: Submission awaiting confirmation,2025-01-02,\n"
+        + "prep,Globex,Engineer,,,pending,,,,2025-01-02: CV prepared,2025-01-02,\n"
+    )
+    tracker = Tracker(path)
+    with pytest.raises(SubmissionBlocked):
+        tracker.claim("old")
+    assert tracker.claim("old", reconciled=True)["submission_started"]
+    assert tracker.claim("prep")["submission_started"]
 
 
 def test_legacy_pending_row_needs_reconciling_before_claim(tmp_path):
